@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>الأرقام المتسلسلة</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#16213e">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    background: linear-gradient(160deg, #1a1a2e, #16213e 60%, #0f3460);
+    font-family: 'Segoe UI', Tahoma, sans-serif; touch-action:none; user-select:none;
+    color:#fff;
+  }
+  #app { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; padding:14px; }
+
+  #topbar { display:flex; justify-content:space-between; align-items:center; width:100%; max-width:420px; margin-bottom:14px; }
+  #levelLabel { font-size:1.1em; font-weight:bold; color:#ffd166; }
+  #resetBtn { background:rgba(255,255,255,0.12); border:none; color:#fff; padding:8px 14px; border-radius:8px; font-size:0.9em; }
+
+  #boardWrap { position:relative; touch-action:none; }
+  #board {
+    display:grid; gap:5px; background:rgba(255,255,255,0.06); padding:6px; border-radius:14px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4); touch-action:none;
+  }
+  .cell {
+    width:100%; height:100%; aspect-ratio:1/1; border-radius:8px; background:rgba(255,255,255,0.08);
+    display:flex; align-items:center; justify-content:center;
+    font-weight:bold; position:relative; transition: background 0.12s; touch-action:none;
+  }
+  .cell.path { background:#3ac6a0; }
+  .cell.pathnum { background:#2fae8c; }
+  .cell.number { color:#0f3460; font-size:1.05em; }
+  .cell.number.notpath { background:rgba(255,209,102,0.18); color:#ffd166; }
+  .cell.current { box-shadow: 0 0 0 3px #ffd166 inset; }
+  .cell.win { background:#ffd166 !important; color:#0f3460 !important; }
+
+  svg#lines { position:absolute; top:0; left:0; pointer-events:none; }
+
+  #status { margin-top:16px; font-size:0.9em; opacity:0.75; text-align:center; max-width:340px; line-height:1.6; }
+  #winMsg {
+    position:fixed; inset:0; background:rgba(10,10,20,0.85); display:none;
+    align-items:center; justify-content:center; flex-direction:column; z-index:20; text-align:center; padding:20px;
+  }
+  #winMsg.show { display:flex; }
+  #winMsg h2 { font-size:2em; color:#ffd166; margin-bottom:8px; }
+  #winMsg p { opacity:0.85; margin-bottom:18px; }
+  #nextBtn { background:#3ac6a0; border:none; color:#0f3460; font-weight:bold; padding:14px 36px; border-radius:10px; font-size:1.1em; }
+
+  #installTip {
+    position:fixed; bottom:10px; left:50%; transform:translateX(-50%);
+    font-size:0.75em; opacity:0.55; text-align:center; max-width:320px;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <div id="levelLabel">المرحلة 1</div>
+    <button id="resetBtn">إعادة ↺</button>
+  </div>
+  <div id="boardWrap">
+    <div id="board"></div>
+    <svg id="lines"></svg>
+  </div>
+  <div id="status">اسحب إصبعك من رقم 1 وصل الأرقام بالترتيب بدون ما يتقاطع الخط مع نفسه</div>
+</div>
+
+<div id="winMsg">
+  <h2>🎉 أحسنت!</h2>
+  <p id="winSub">حليت المرحلة</p>
+  <button id="nextBtn">المرحلة التالية ←</button>
+</div>
+
+<div id="installTip">💡 لتشغيلها بدون إنترنت: من قائمة المتصفح اختر "أضف إلى الشاشة الرئيسية"</div>
+
+<script>
+(function(){
+  let level = 1;
+  let gridSize = 4;
+  let maxNumber = 4;
+  let grid = []; // grid[r][c] = number or null
+  let path = []; // array of {r,c}
+  let nextExpected = 1;
+  let solved = false;
+
+  const boardEl = document.getElementById('board');
+  const linesEl = document.getElementById('lines');
+  const levelLabel = document.getElementById('levelLabel');
+  const statusEl = document.getElementById('status');
+  const winMsg = document.getElementById('winMsg');
+
+  // ---------- LEVEL GENERATION ----------
+  // Generates a random self-avoiding walk covering enough of the grid, then
+  // places numbered checkpoints along it (guarantees a valid solution exists).
+  function generateLevel(size, numCount){
+    const cells = [];
+    for (let r=0;r<size;r++){ cells.push(new Array(size).fill(false)); }
+
+    function neighbors(r,c){
+      const list = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]];
+      return list.filter(([nr,nc])=> nr>=0&&nr<size&&nc>=0&&nc<size);
+    }
+
+    let walk = null;
+    // try several times to get a long enough walk
+    for (let attempt=0; attempt<60 && !walk; attempt++){
+      const visited = cells.map(row=>row.slice());
+      let r = Math.floor(Math.random()*size), c = Math.floor(Math.random()*size);
+      visited[r][c] = true;
+      const w = [[r,c]];
+      const targetLen = Math.min(size*size, Math.max(numCount+2, Math.floor(size*size*0.55)));
+      let stuck = false;
+      while (w.length < targetLen && !stuck){
+        const opts = neighbors(r,c).filter(([nr,nc])=> !visited[nr][nc]);
+        if (opts.length === 0){ stuck = true; break; }
+        const [nr,nc] = opts[Math.floor(Math.random()*opts.length)];
+        visited[nr][nc] = true;
+        w.push([nr,nc]);
+        r = nr; c = nc;
+      }
+      if (w.length >= numCount) walk = w;
+    }
+    if (!walk){ walk = []; for (let r=0;r<size;r++) for (let c=0;c<size;c++) walk.push([r,c]); }
+
+    // pick numCount indices along the walk (always include first & last)
+    const idxs = [0];
+    for (let i=1;i<numCount-1;i++){
+      idxs.push(Math.round(i * (walk.length-1) / (numCount-1)));
+    }
+    idxs.push(walk.length-1);
+    // dedupe/ensure increasing
+    const uniqueIdxs = [];
+    for (const i of idxs){ if (uniqueIdxs.length===0 || i>uniqueIdxs[uniqueIdxs.length-1]) uniqueIdxs.push(i); }
+    while (uniqueIdxs.length < numCount){
+      uniqueIdxs.push(Math.min(walk.length-1, uniqueIdxs[uniqueIdxs.length-1]+1));
+    }
+
+    const g = [];
+    for (let r=0;r<size;r++) g.push(new Array(size).fill(null));
+    uniqueIdxs.slice(0,numCount).forEach((idx, n)=>{
+      const [r,c] = walk[idx];
+      g[r][c] = n+1;
+    });
+    return g;
+  }
+
+  function setupLevel(){
+    gridSize = Math.min(3 + Math.floor((level-1)/2), 8);
+    maxNumber = Math.min(4 + Math.floor((level-1)*1.3), gridSize*gridSize > 20 ? 14 : 10);
+    maxNumber = Math.max(4, Math.min(maxNumber, gridSize*gridSize));
+    grid = generateLevel(gridSize, maxNumber);
+    path = [];
+    nextExpected = 1;
+    solved = false;
+    levelLabel.textContent = 'المرحلة ' + level;
+    renderBoard();
+  }
+
+  // ---------- RENDERING ----------
+  let cellEls = [];
+  function renderBoard(){
+    boardEl.style.gridTemplateColumns = `repeat(${gridSize}, 1fr)`;
+    const size = Math.min(420, window.innerWidth - 28, window.innerHeight - 180);
+    boardEl.style.width = size + 'px';
+    boardEl.style.height = size + 'px';
+    linesEl.setAttribute('width', size);
+    linesEl.setAttribute('height', size);
+    linesEl.style.width = size + 'px';
+    linesEl.style.height = size + 'px';
+
+    boardEl.innerHTML = '';
+    cellEls = [];
+    for (let r=0;r<gridSize;r++){
+      const row = [];
+      for (let c=0;c<gridSize;c++){
+        const div = document.createElement('div');
+        div.className = 'cell';
+        div.dataset.r = r; div.dataset.c = c;
+        if (grid[r][c]){
+          div.classList.add('number');
+          div.textContent = grid[r][c];
+        }
+        boardEl.appendChild(div);
+        row.push(div);
+      }
+      cellEls.push(row);
+    }
+    updateVisuals();
+  }
+
+  function updateVisuals(){
+    for (let r=0;r<gridSize;r++){
+      for (let c=0;c<gridSize;c++){
+        const el = cellEls[r][c];
+        el.classList.remove('path','pathnum','current','notpath','win');
+        const inPath = path.some(p=>p.r===r&&p.c===c);
+        if (grid[r][c]){
+          if (inPath) el.classList.add('pathnum');
+          else el.classList.add('notpath');
+        } else if (inPath){
+          el.classList.add('path');
+        }
+      }
+    }
+    if (path.length){
+      const last = path[path.length-1];
+      cellEls[last.r][last.c].classList.add('current');
+    }
+    drawLines();
+  }
+
+  function drawLines(){
+    const cellSize = boardEl.clientWidth / gridSize;
+    const gap = 5;
+    let svg = '';
+    for (let i=0;i<path.length-1;i++){
+      const a = path[i], b = path[i+1];
+      const ax = a.c*(cellSize) + cellSize/2 + (a.c* (gap/gridSize)) ;
+      // simpler: compute center using boundingclientrect fallback
+      const elA = cellEls[a.r][a.c].getBoundingClientRect();
+      const elB = cellEls[b.r][b.c].getBoundingClientRect();
+      const boardRect = boardEl.getBoundingClientRect();
+      const x1 = elA.left - boardRect.left + elA.width/2;
+      const y1 = elA.top - boardRect.top + elA.height/2;
+      const x2 = elB.left - boardRect.left + elB.width/2;
+      const y2 = elB.top - boardRect.top + elB.height/2;
+      svg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#ffd166" stroke-width="6" stroke-linecap="round" opacity="0.85"/>`;
+    }
+    linesEl.innerHTML = svg;
+  }
+
+  // ---------- INPUT ----------
+  let dragging = false;
+
+  function cellFromPoint(x,y){
+    const el = document.elementFromPoint(x,y);
+    if (!el || !el.classList.contains('cell')) return null;
+    return { r: parseInt(el.dataset.r), c: parseInt(el.dataset.c) };
+  }
+
+  function isAdjacent(a,b){
+    return Math.abs(a.r-b.r) + Math.abs(a.c-b.c) === 1;
+  }
+
+  function tryStep(cell){
+    if (solved) return;
+    if (path.length === 0){
+      if (grid[cell.r][cell.c] === 1){
+        path.push(cell);
+        nextExpected = 2;
+        updateVisuals();
+      }
+      return;
+    }
+    const last = path[path.length-1];
+    if (cell.r === last.r && cell.c === last.c) return;
+
+    // backtrack
+    if (path.length >= 2){
+      const prev = path[path.length-2];
+      if (cell.r === prev.r && cell.c === prev.c){
+        const popped = path.pop();
+        if (grid[popped.r][popped.c]) nextExpected = grid[popped.r][popped.c];
+        updateVisuals();
+        return;
+      }
+    }
+
+    if (!isAdjacent(last, cell)) return;
+    if (path.some(p=>p.r===cell.r && p.c===cell.c)) return; // no revisit
+
+    const num = grid[cell.r][cell.c];
+    if (num){
+      if (num !== nextExpected) return; // blocked, out of order
+      path.push(cell);
+      nextExpected++;
+      updateVisuals();
+      if (num === maxNumber){
+        winLevel();
+      }
+    } else {
+      path.push(cell);
+      updateVisuals();
+    }
+  }
+
+  function winLevel(){
+    solved = true;
+    for (const p of path) cellEls[p.r][p.c].classList.add('win');
+    setTimeout(()=>{
+      document.getElementById('winSub').textContent = 'حليت المرحلة ' + level + ' بنجاح';
+      winMsg.classList.add('show');
+    }, 350);
+  }
+
+  document.getElementById('nextBtn').addEventListener('click', ()=>{
+    winMsg.classList.remove('show');
+    level++;
+    setupLevel();
+  });
+  document.getElementById('resetBtn').addEventListener('click', ()=>{
+    path = []; nextExpected = 1; solved = false;
+    updateVisuals();
+  });
+
+  boardEl.addEventListener('pointerdown', e=>{
+    e.preventDefault();
+    dragging = true;
+    const cell = cellFromPoint(e.clientX, e.clientY);
+    if (cell) tryStep(cell);
+  });
+  window.addEventListener('pointermove', e=>{
+    if (!dragging) return;
+    const cell = cellFromPoint(e.clientX, e.clientY);
+    if (cell) tryStep(cell);
+  });
+  window.addEventListener('pointerup', ()=>{ dragging = false; });
+  window.addEventListener('pointercancel', ()=>{ dragging = false; });
+
+  window.addEventListener('resize', ()=>{ renderBoard(); });
+
+  setupLevel();
+
+  if ('serviceWorker' in navigator){
+    window.addEventListener('load', ()=>{
+      navigator.serviceWorker.register('sw.js').catch(()=>{});
+    });
+  }
+})();
+</script>
+</body>
+</html>
